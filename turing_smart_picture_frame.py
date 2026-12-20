@@ -40,6 +40,8 @@ Configuration:
    --revision REV: Display hardware revision: A, B, C, D or SIMU (default: A)
    --port PORT   : Serial port, e.g. /dev/ttyACM0, or AUTO for auto-detection (default: AUTO)
    --brightness N: Display brightness 0-100 (default: 50)
+   --daemon      : Keep running when the display is not available or is unplugged, opening it again every
+                   RECONNECT_INTERVAL; without it the program exits with status 1
    --time-size N, --date-size N, --day-size N : Overlay font sizes (default: 34, 22, 24)
    --cache-size MB: Max size of the processed images cache (default: 100)
    --text-contrast MODE: auto+outline, auto, outline, box or off (default: auto+outline)
@@ -53,6 +55,8 @@ Configuration:
    - SELECTION_TIMEOUT, DROPPED_RETRY: seconds to look for a readable image per change, and before an
      unreadable image is tried again (without --preload-images)
    - AUTO_REFRESH (None = disabled), AUTO_REFRESH_DEFAULT (--auto-refresh without a value)
+   - RECONNECT_INTERVAL: seconds between attempts to open the display again (--daemon)
+   - WRITE_TIMEOUT: seconds a write to the display may block before it counts as a lost display
    - CACHE_DIR: processed images cache ($XDG_CACHE_HOME/tspf, default ~/.cache/tspf)
    - TIME_STYLE, DATE_STYLE, DAY_STYLE: overlay (font size, color on dark bg, color on light bg)
    - TEXT_CONTRAST, OUTLINE_WIDTH, BOX_ALPHA: overlay contrast mode, outline px, box opacity
@@ -89,6 +93,11 @@ Notes:
   screen is written to $XDG_CACHE_HOME/tspf/simu/screencap.png. Nothing is written to the current directory.
 - On exit (Ctrl+C, SIGTERM, SIGQUIT) revision A is reset, showing its startup screen, and released; the
   other revisions are cleared to black before the connection is closed.
+- If the display is not available at startup or is lost (unplugged, a serial error or a write blocked
+  longer than WRITE_TIMEOUT), the program exits with status 1. With --daemon it keeps running: the port
+  is closed and opened again every RECONNECT_INTERVAL (with --port AUTO it is detected again), the
+  display is initialized again and the current image, date and day are redrawn; image changes and
+  rescans go on while the display is missing. Ctrl+C or SIGTERM stops the waiting at once.
 - At startup the version is logged first, then the effective configuration: every option with its
   value, defaults included, plus the cache directory and log file. --help also shows the version.
 - The first image is shown at startup; the next ones change at the next multiple of --interval
@@ -118,6 +127,7 @@ from itertools import chain, islice
 import logging
 from datetime import datetime
 from importlib.resources import files
+import serial
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageStat
 from threading import Thread, Event, Lock
 
@@ -153,6 +163,9 @@ SELECTION_TIMEOUT = 10  # Seconds to look for a readable image per change before
 DROPPED_RETRY = 600     # Seconds before an image that could not be read is tried again (without --auto-refresh)
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif"}
 BRIGHTNESS = 50    # Display brightness 0-100
+RECONNECT_INTERVAL = 3
+WRITE_TIMEOUT = 10
+DISPLAY_ERRORS = (serial.SerialException, OSError)
 CACHE_DIR = APP_DIR
 LEGACY_PRELOAD_DIR = os.path.join(CACHE_DIR, "preload")  # Preloaded batches of 1.1.0-1.1.1, deleted at startup
 CACHE_SIZE_MB = 100  # Max size of CACHE_DIR, least recently used images are deleted first
@@ -1092,25 +1105,26 @@ class ImageManager:
 
         return (img,)
 
-def initialize_display():
-    """Initialize the LCD communication"""
+def initialize_display(announce=True):
+    """Initialize the LCD communication; raises one of DISPLAY_ERRORS when the display is not available"""
     global lcd_comm
+    log = log_info if announce else log_debug
 
     # Build LcdComm object based on hardware revision
     if REVISION == "A":
-        log_info("Selected Hardware Revision A (Turing Smart Screen 3.5\" & UsbPCMonitor 3.5\"/5\")")
+        log("Selected Hardware Revision A (Turing Smart Screen 3.5\" & UsbPCMonitor 3.5\"/5\")")
         lcd_comm = LcdCommRevA(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT, stop_event=stop_event)
     elif REVISION == "B":
-        log_info("Selected Hardware Revision B (XuanFang screen 3.5\" version B / flagship)")
+        log("Selected Hardware Revision B (XuanFang screen 3.5\" version B / flagship)")
         lcd_comm = LcdCommRevB(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT)
     elif REVISION == "C":
-        log_info("Selected Hardware Revision C (Turing Smart Screen 5\")")
+        log("Selected Hardware Revision C (Turing Smart Screen 5\")")
         lcd_comm = LcdCommRevC(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT)
     elif REVISION == "D":
-        log_info("Selected Hardware Revision D (Kipye Qiye Smart Display 3.5\")")
+        log("Selected Hardware Revision D (Kipye Qiye Smart Display 3.5\")")
         lcd_comm = LcdCommRevD(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT)
     elif REVISION == "SIMU":
-        log_info("Selected Simulated LCD")
+        log("Selected Simulated LCD")
         lcd_comm = LcdSimulated(display_width=WIDTH, display_height=HEIGHT)
     else:
         log_error("Unknown revision")
@@ -1119,9 +1133,43 @@ def initialize_display():
     # Initialize display
     lcd_comm.Reset()
     lcd_comm.InitializeComm()
+    if lcd_comm.lcd_serial is not None:
+        lcd_comm.lcd_serial.write_timeout = WRITE_TIMEOUT
     lcd_comm.SetBrightness(level=BRIGHTNESS)
     lcd_comm.SetBackplateLedColor(led_color=(255, 255, 255))
     lcd_comm.SetOrientation(orientation=Orientation.LANDSCAPE)
+
+def close_display():
+    """Close the port of a display that failed, without sending anything to it"""
+    global lcd_comm
+    if lcd_comm is not None:
+        try:
+            lcd_comm.closeSerial()
+        except DISPLAY_ERRORS:
+            pass
+    lcd_comm = None
+
+def connect_display(daemon):
+    """Open the display; with daemon, when it is not available try again every RECONNECT_INTERVAL until it
+    is or the program is stopped (InterruptedError), otherwise raise the display error"""
+    failures = 0
+    while True:
+        try:
+            initialize_display(announce=failures == 0)
+            return
+        except InterruptedError:
+            raise
+        except DISPLAY_ERRORS as e:
+            close_display()
+            if not daemon:
+                raise
+            failures += 1
+            if failures == 1:
+                log_warning(f"Display not available ({e}); trying again every {RECONNECT_INTERVAL}s")
+            else:
+                log_debug(f"Display still not available ({e})")
+        if stop_event.wait(RECONNECT_INTERVAL):
+            raise InterruptedError("stopped while waiting for the display")
 
 def release_display():
     """Main thread, on exit: revision A is reset (it restarts on its own startup screen) and its port
@@ -1261,6 +1309,9 @@ def display_slideshow_content(background, force_background_refresh=False):
             day_line.draw(now.strftime("%A"), background_frame)
 
         logger.debug("Slideshow content display completed successfully")
+
+    except DISPLAY_ERRORS:
+        raise
 
     except Exception as e:
         logger.error(f"Error displaying slideshow content: {e}")
@@ -1609,6 +1660,9 @@ def parse_arguments():
                        help=f"Serial port, e.g. /dev/ttyACM0, or AUTO for auto-detection (default: {COM_PORT})")
     parser.add_argument("--brightness", type=int_range(0, 100), default=BRIGHTNESS, metavar="0-100",
                        help=f"Display brightness (default: {BRIGHTNESS})")
+    parser.add_argument("--daemon", action="store_true",
+                       help="Keep running when the display is not available or is unplugged: open it again every "
+                            f"{RECONNECT_INTERVAL}s and redraw it when it is back (default: exit with status 1)")
     parser.add_argument("--time-size", type=int_range(1), default=TIME_STYLE[0], metavar="N",
                        help=f"Time font size (default: {TIME_STYLE[0]})")
     parser.add_argument("--date-size", type=int_range(1), default=DATE_STYLE[0], metavar="N",
@@ -1695,10 +1749,11 @@ def main():
     if os.name == 'posix':
         signal.signal(signal.SIGQUIT, sighandler)
 
+    exit_code = 0
     try:
         # Initialize display
         log_info("Initializing Turing Smart Screen Image Slideshow")
-        initialize_display()
+        connect_display(args.daemon)
         overlay = build_overlay()
 
         # Create image manager with command line arguments
@@ -1736,6 +1791,20 @@ def main():
                 consume_transition()
                 display_slideshow_content(current_background, frame_count == 0)
                 frame_count += 1
+            except InterruptedError:
+                raise
+            except DISPLAY_ERRORS as e:
+                if not args.daemon:
+                    raise
+                log_warning(f"Display lost ({e}); the slideshow keeps running, trying again every "
+                            f"{RECONNECT_INTERVAL}s")
+                close_display()
+                if stop_event.wait(RECONNECT_INTERVAL):
+                    break
+                connect_display(True)
+                log_info("Display connected again")
+                frame_count = 0
+                continue
             except Exception as e:
                 log_error(f"Error in main loop: {e}")
                 log_debug(f"Frame {frame_count} failed - Exception details: {type(e).__name__}: {str(e)}")
@@ -1747,6 +1816,11 @@ def main():
 
     except InterruptedError as e:
         log_info(f"Image slideshow stopped: {e}")
+
+    except DISPLAY_ERRORS as e:
+        log_error(f"Display lost or not available ({e}); exiting (--daemon keeps running and reconnects)")
+        close_display()
+        exit_code = 1
 
     except Exception as e:
         log_error(f"Fatal error: {e}")
@@ -1763,6 +1837,9 @@ def main():
                 log_info("LCD connection closed")
             except:
                 pass
+
+    if exit_code:
+        sys.exit(exit_code)
 
 if __name__ == "__main__":
     main()

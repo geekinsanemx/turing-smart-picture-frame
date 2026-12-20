@@ -62,7 +62,7 @@ python3 -m venv .venv
 ```bash
 turing-smart-picture-frame [--images PATH [--images PATH ...]] [--recursive] [--preload-images [N]] [--interval DURATION]
                            [--auto-refresh [DURATION]] [--font NAME|PATH] [--font-list] [--time-size N] [--date-size N] [--day-size N]
-                           [--revision {A,B,C,D,SIMU}] [--port PORT] [--brightness 0-100]
+                           [--revision {A,B,C,D,SIMU}] [--port PORT] [--brightness 0-100] [--daemon]
                            [--text-contrast MODE] [--scale-mode MODE] [--max-crop PCT]
                            [--min-coverage PCT] [--cache-size MB] [--debug]
 ```
@@ -80,6 +80,7 @@ turing-smart-picture-frame [--images PATH [--images PATH ...]] [--recursive] [--
 | `--revision REV` | Display hardware revision, see table above (default: `A`) |
 | `--port PORT` | Serial port, e.g. `/dev/ttyACM0`, or `AUTO` (default: `AUTO`) |
 | `--brightness N` | Display brightness 0-100 (default: `50`) |
+| `--daemon` | Keep running when the display is not available or is unplugged: open it again every 3 seconds and redraw it when it is back (default: exit with status `1`, see [Display disconnection](#display-disconnection)) |
 | `--text-contrast MODE` | Keep the time/date readable on any background: `auto+outline`, `auto`, `outline`, `box` or `off` (default: `auto+outline`, see [Text contrast](#text-contrast)) |
 | `--scale-mode MODE` | How images are fitted to the screen: `auto`, `fill`, `fit` or `blur` (default: `auto`, see [Image scaling](#image-scaling)) |
 | `--max-crop PCT` | Percent of the width or height `auto` may crop (default: `15`) |
@@ -108,7 +109,14 @@ Supported formats: PNG, JPG/JPEG, BMP, GIF. Press Ctrl+C to exit. On exit (also 
 
 At startup a revision `A` display is reset. The official Turing Smart Screen 3.5" (USB serial number `USB35INCHIPSV2`) is used again as soon as it is back on the USB bus (usually under 2 seconds, at most 10; with `--port AUTO` its port is detected again, since it may change), and the model query it never answers is not sent to it. Other revision `A` displays wait 5 seconds after the reset and are queried for their model, as before. If the port of a revision `A` display is not available yet at startup (for example, it is still restarting after the previous run was stopped), it is waited for up to 10 seconds. Ctrl+C stops these waits at once.
 
-Defaults are set at the top of `turing_smart_picture_frame.py`: `COM_PORT`, `REVISION`, `IMAGE_ROTATION_INTERVAL`, `AUTO_REFRESH`, `AUTO_REFRESH_DEFAULT`, `PRELOAD_IMAGES`, `PRELOAD_IMAGES_DEFAULT`, `MAX_PRELOAD_IMAGES`, `SELECTION_TIMEOUT`, `DROPPED_RETRY`, `BRIGHTNESS`, `CACHE_DIR`, `CACHE_SIZE_MB`, `TIME_STYLE`/`DATE_STYLE`/`DAY_STYLE` (size, color on dark and on light backgrounds), `TEXT_CONTRAST`, `OUTLINE_WIDTH`, `BOX_ALPHA`, `SCALE_MODE`, `MAX_CROP`, `MIN_COVERAGE`, `BLUR_RADIUS`, `BLUR_BRIGHTNESS`, `OVERLAY_MARGIN`, `OVERLAY_LINE_GAP`, `WIDTH`/`HEIGHT`. When installed, re-run `pipx install --force .` after changing them.
+Defaults are set at the top of `turing_smart_picture_frame.py`: `COM_PORT`, `REVISION`, `IMAGE_ROTATION_INTERVAL`, `AUTO_REFRESH`, `AUTO_REFRESH_DEFAULT`, `PRELOAD_IMAGES`, `PRELOAD_IMAGES_DEFAULT`, `MAX_PRELOAD_IMAGES`, `SELECTION_TIMEOUT`, `DROPPED_RETRY`, `BRIGHTNESS`, `RECONNECT_INTERVAL`, `WRITE_TIMEOUT`, `CACHE_DIR`, `CACHE_SIZE_MB`, `TIME_STYLE`/`DATE_STYLE`/`DAY_STYLE` (size, color on dark and on light backgrounds), `TEXT_CONTRAST`, `OUTLINE_WIDTH`, `BOX_ALPHA`, `SCALE_MODE`, `MAX_CROP`, `MIN_COVERAGE`, `BLUR_RADIUS`, `BLUR_BRIGHTNESS`, `OVERLAY_MARGIN`, `OVERLAY_LINE_GAP`, `WIDTH`/`HEIGHT`. When installed, re-run `pipx install --force .` after changing them.
+
+### Display disconnection
+
+The display counts as lost on a serial error (e.g. the USB cable is unplugged) or when a write blocks longer than `WRITE_TIMEOUT` (10 seconds).
+
+- Without `--daemon`, a display that is lost, or not available at startup, ends the program with exit status `1`, so a service manager can restart it (e.g. systemd `Restart=on-failure`).
+- With `--daemon` the program keeps running: the port is closed and opened again every `RECONNECT_INTERVAL` (3 seconds; with `--port AUTO` it is detected again, so `ttyACM0` becoming `ttyACM1` is fine), the display is initialized again (reset, brightness, orientation) and the current image, date and day are redrawn. Image changes and rescans go on while the display is missing. At startup it waits for the display in the same way. Ctrl+C or `SIGTERM` stops the waiting at once.
 
 ### Clock-aligned rotation
 
