@@ -34,6 +34,8 @@ from PIL import Image, ImageDraw, ImageFont
 from library.log import logger
 from library.lcd.color import Color, parse_color
 
+WRITE_TIMEOUT = 10
+
 
 class Orientation(IntEnum):
     PORTRAIT = 0
@@ -89,7 +91,7 @@ class LcdComm(ABC):
     @staticmethod
     def open_port(device: str) -> serial.Serial:
         """Open device with the display's serial settings; raises serial.SerialException if it cannot"""
-        return serial.Serial(device, 115200, timeout=1, rtscts=True)
+        return serial.Serial(device, 115200, timeout=1, write_timeout=WRITE_TIMEOUT, rtscts=True)
 
     def openSerial(self):
         if self.com_port == 'AUTO':
