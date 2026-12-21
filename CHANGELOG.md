@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.0 (2026-12-20)
+
+### Added
+
+- **display**: add --daemon to keep running when the display is unplugged
+
+### Fixed
+
+- **display**: treat only serial errors as a lost display and time out every write
+
 ## 1.1.3 - 2026-11-14
 
 - Faster display startup on the official Turing 3.5" (revision A, USB serial number USB35INCHIPSV2): the reset no longer waits a fixed 5 s, the port is opened again as soon as the display is back on the USB bus (detected again with --port AUTO, since it may change; up to 10 s from the reset in total, the rest of the 5 s if the display does not disconnect), and the HELLO command it never answers (1 s read timeout) is skipped. Other revision A displays keep the 5 s wait and HELLO. Ports given as a symlink (/dev/serial/by-id/...) are recognized. At startup a revision A port that is not available yet (e.g. the display is still restarting after the previous run) is waited for up to 10 s instead of exiting at once. Ctrl+C or SIGTERM stops these waits at once. On exit, revision A is reset (it shows its startup screen) and its port released instead of being filled with black; other revisions are still filled with black; nothing is sent when the port is not open. Without --auto-refresh, the full scan after a --preload-images start is tried again every DROPPED_RETRY if it fails or cannot be applied. With several --images directories, the next one is not scanned at startup once --preload-images images were found; the startup scan stops at the Nth image without looking for more
