@@ -1,141 +1,6 @@
 #!/usr/bin/env python3
 # Simple Image Slideshow for Turing Smart Screen
 # Based on turing-smart-screen-python library
-#
-# Changelog:
-# 1.1.3 - Faster display startup on the official Turing 3.5" (revision A, USB serial number USB35INCHIPSV2):
-#          the reset no longer waits a fixed 5 s, the port is opened again as soon as the display is back
-#          on the USB bus (detected again with --port AUTO, since it may change; up to 10 s from the reset
-#          in total, the rest of the 5 s if the display does not disconnect), and the HELLO command it never
-#          answers (1 s read timeout) is skipped. Other revision A displays keep the 5 s wait and HELLO.
-#          Ports given as a symlink (/dev/serial/by-id/...) are recognized. At startup a revision A port
-#          that is not available yet (e.g. the display is still restarting after the previous run) is
-#          waited for up to 10 s instead of exiting at once. Ctrl+C or SIGTERM stops these waits at once.
-#          On exit, revision A is reset (it shows its startup screen) and its port released instead of
-#          being filled with black; other revisions are still filled with black; nothing is sent when the
-#          port is not open. Without --auto-refresh, the full scan after a --preload-images start is tried
-#          again every DROPPED_RETRY if it fails or cannot be applied. With several --images directories,
-#          the next one is not scanned at startup once --preload-images images were found; the startup
-#          scan stops at the Nth image without looking for more
-# 1.1.2 - --preload-images N means a fast start: the scan stops at the first N images found, they are
-#          classified and shown in random order (each one processed when its turn comes, as without
-#          --preload-images), while the full scan and classification run in a separate thread. When it
-#          ends, the rotation queues are rebuilt from all the images: the ones not shown yet in random
-#          order, the ones already shown at the end, each image once. The full scan runs also without
-#          --auto-refresh; with it, rescans follow every --auto-refresh. The preloaded batches of 1.1.0
-#          (PRELOAD_DIR) are removed, and a preload/ directory left by them is deleted at startup.
-#          Without --preload-images every image is still scanned and classified before the first one is shown
-# 1.1.1 - The screen is cleared (filled with black) on exit: Ctrl+C, SIGTERM, SIGQUIT or a fatal error
-# 1.1.0 - --preload-images N now really preloads: a batch of N random images (all --images directories
-#          together) is processed, portraits already paired, and saved fitted to the screen in its own
-#          directory, PRELOAD_DIR ($XDG_CACHE_HOME/tspf/preload, outside the --cache-size limit); the
-#          slideshow shows the batch from there without reading the source files, so a share that goes
-#          away does not interrupt it. While a batch is shown, the next one is prepared a few images per
-#          change (the first batch, at startup, at once); when the current batch ends it replaces it and
-#          the old one is deleted; if none of the new batch's images can be read (e.g. the share is not
-#          available), the current batch is shown again. Backgrounds already in the cache are linked
-#          into the batch instead of encoded again. A portrait whose pair partner cannot be read is
-#          shown alone; a symlink at PRELOAD_DIR is replaced by a directory, so nothing is written or
-#          deleted outside the cache. --preload-images without a value means 100
-#          (PRELOAD_IMAGES_DEFAULT), at most 1000 (MAX_PRELOAD_IMAGES); not given or 0 processes each
-#          image when its turn comes, as before. The previous random sampling (only N images
-#          classified, re-sampled after all were shown) is replaced by the batches.
-#          Without --preload-images, looking for a readable image stops after SELECTION_TIMEOUT (10 s)
-#          per change (the default background is shown and the search goes on at the next change), images
-#          that could not be read are tried again after DROPPED_RETRY (10 min) also without
-#          --auto-refresh, and "none of the images can be read" is logged once instead of every change.
-#          The version is logged as the first line at startup and shown in --help
-# 1.0.14 - --images can be repeated to show the images of several directories (--images A --images B);
-#          each one must exist and be readable. A directory given twice (same device/inode, e.g. through a
-#          symlink or a bind mount) is used once; with --recursive, a directory inside another --images
-#          directory is ignored (logged), since the recursive search already reads it; the same file
-#          under different paths (symlink, hardlink) counts once per path. --preload-images samples from
-#          all directories together. An empty --images path is rejected instead of meaning the current
-#          directory. During --auto-refresh each directory is checked against the device/inode recorded at
-#          startup: one that cannot be read or changed (e.g. an unmounted share) keeps its known images
-#          while the others are rescanned, as with a single directory before. An image that cannot be
-#          opened when its turn comes is skipped and the next ones are tried, through the whole rotation if
-#          needed (the limit of 5 attempts is removed; the search stops at shutdown); when the rotation
-#          queues run empty they are rebuilt from the discovered images, so images skipped while a share
-#          was unavailable come back also without --auto-refresh. With --recursive, nested --images
-#          directories are detected by real path (symlinks resolved)
-#          Default --interval (IMAGE_ROTATION_INTERVAL) changed from 30 to 60 seconds
-# 1.0.13 - Image changes aligned to the clock: the first image is shown at startup, every following change
-#          happens at a multiple of --interval counted from local midnight (30 -> :00 and :30, 1h -> X:00:00).
-#          --interval accepts seconds or a number with unit s/m/h/d (30, 5m, 1h, 1d) and only values that
-#          keep changes on round clock times: multiples of 5 s that divide an hour (5s ... 30m, 1h) or whole
-#          hours that divide a day (2h, 3h, 4h, 6h, 8h, 12h, 1d); multiples follow the local wall clock
-#          across daylight saving changes and are rescheduled after wall clock adjustments. The next image
-#          is prepared and loaded in memory before its change time (the main loop no longer reads the
-#          cache, so eviction cannot skip a change), and the main loop draws on whole seconds, so the
-#          change starts on time.
-#          --auto-refresh [DURATION] (seconds or s/m/h/d units like --interval, any value from 1 s; 1h
-#          when given without a value) rescans the source directory in
-#          its own thread: new images join the end of the rotation queue, deleted ones leave it, without
-#          interrupting the clock or the rotation. Orientation of each image is remembered per
-#          (path, mtime, size), so a rescan only opens new or modified files; an image whose orientation
-#          changes at the same path moves to the other queue, and portraits pair again as soon as two
-#          are available. A rescan where the images directory cannot be read is discarded and the current
-#          images are kept; unreadable subdirectories are skipped and their known images kept. Images that cannot be read are retried on
-#          every rescan. The fallback background is retained in memory rather than queued as an
-#          evictable cache-file source. The rotation state has a single owner, the rotation thread: the
-#          refresh thread only scans and classifies the images that can rotate (all of them, or the
-#          current --preload-images sample, read from the immutable image_list tuple) and hands over only
-#          the latest scan (a single slot swapped under a small lock); rescans, samples and selection are
-#          applied by the rotation thread, so the queues need no lock. Classifications are shared through
-#          the thread-safe OrientationCache. A failure while applying a rescan keeps the current images.
-#          When none of a new sample's images can be shown, the current queues are kept and shown again.
-#          An image that fails to process is classified again from the file and dropped if unreadable,
-#          and the next image is tried, so the change is not skipped. Cache writes are best effort.
-#          The date and day are redrawn when the date changes, also on the same background. A wake-up that
-#          is late by the same amount on the wall and elapsed clocks (load, suspend) changes the image at
-#          once instead of being taken for a wall clock jump. --auto-refresh accepts up to 365d
-#          --images must be an existing, readable directory: otherwise the program exits with an argument
-#          error instead of creating it (not checked with --font-list, which needs no images)
-# 1.0.12 - The effective configuration is logged at startup, before the display is initialized: every
-#          command line option with its value, including defaults, plus the cache directory and log file.
-#          The scattered startup lines for the cache, log file, rotation interval, source directory and
-#          recursive search were removed (now in that block)
-# 1.0.11 - log.log moved from the current working directory to $XDG_CACHE_HOME/tspf (default
-#          ~/.cache/tspf), SIMU screencap.png/tmp to its simu/ subdirectory: running from the images
-#          directory no longer writes files there. CACHE_DIR now comes from library.log.APP_DIR
-# 1.0.10 - Image scaling modes: --scale-mode {auto, fill, fit, blur} (default auto). auto crops at most
-#          --max-crop percent per side (default 15) and shows the rest whole over a blurred, darkened copy
-#          of the image; fill keeps the previous crop-to-fill. Portrait pairs and lone portraits use the
-#          same mode. --min-coverage PCT (default 40) skips images that would cover less than PCT of
-#          the screen (very wide panoramas). Scale settings are part of the cache key
-# 1.0.9 - Overlay text contrast: --text-contrast {auto+outline, auto, outline, box, off}
-#         (default auto+outline). auto picks, per background, the color with the best WCAG contrast
-#         between the dark-bg and light-bg colors of TIME_STYLE/DATE_STYLE/DAY_STYLE; outline adds a
-#         2 px outline (OUTLINE_WIDTH) in the opposite color; box draws a translucent box (BOX_ALPHA)
-# 1.0.8 - --font accepts a bundled font name (folder in res/fonts, case-insensitive, e.g. pacifico)
-#         or a path to a custom .ttf/.otf; --font-list prints the bundled fonts and exits
-# 1.0.7 - Processed images moved from ./.images to a persistent cache in $XDG_CACHE_HOME/tspf
-#         (default ~/.cache/tspf): files named by SHA-256 of the source image content + processing
-#         parameters, so they are reused across runs and for identical images in different directories;
-#         --cache-size MB (default 100) deletes least recently used files when exceeded;
-#         background kept in memory as a single PIL image (no longer every displayed path in
-#         lcd_comm.image_cache, which grew without limit and could show stale content for reused names)
-# 1.0.6 - Renamed --max-images to --preload-images (MAX_IMAGES -> PRELOAD_IMAGES);
-#         image discovery matches extensions case-insensitively (.jpg, .JPG, .Jpg, ...) using os.walk,
-#         hidden files and directories are skipped as before
-# 1.0.5 - Command line options for the hardcoded settings: --interval, --revision, --port, --brightness,
-#         --time-size, --date-size, --day-size (defaults = previous values);
-#         --max-images N: only N random images of the discovered ones are opened/categorized,
-#         a new random sample is taken once every image of the current sample has been shown;
-#         a lone portrait image next to landscape images is now shown (as landscape) instead of never
-# 1.0.4 - Time/date/day overlay right-aligned to the screen edge and stacked from the bottom using the
-#         real glyph extents of the selected font (any --font fits; no clipping, no leftover pixels);
-#         overlay sizes/colors in TIME_STYLE, DATE_STYLE, DAY_STYLE
-# 1.0.3 - Bundled 10 SIL OFL fonts in res/fonts/ (from google/fonts) for use with --font
-# 1.0.2 - Renamed to turing_smart_picture_frame.py (module) + turing-smart-picture-frame.py (launcher);
-#         installed command is now 'turing-smart-picture-frame';
-#         added --font option (default: bundled DejaVuSans-Bold.ttf);
-#         larger overlay text: time 34 (y = height - 35), date 22, day 24
-# 1.0.1 - Bundle DejaVuSans-Bold.ttf in res/fonts/dejavu and resolve FONT_PATH with importlib.resources
-#         (no longer depends on system fonts or on the current working directory);
-#         installable with pyproject.toml, provides the 'picture_frame' command
-# 1.0.0 - Initial version (turing-smart-screen-python branch picture-frame-and-demo)
 
 """
 Turing Smart Screen Image Slideshow
@@ -175,6 +40,8 @@ Configuration:
    --revision REV: Display hardware revision: A, B, C, D or SIMU (default: A)
    --port PORT   : Serial port, e.g. /dev/ttyACM0, or AUTO for auto-detection (default: AUTO)
    --brightness N: Display brightness 0-100 (default: 50)
+   --daemon      : Keep running when the display is not available or is unplugged, opening it again every
+                   RECONNECT_INTERVAL; without it the program exits with status 1
    --time-size N, --date-size N, --day-size N : Overlay font sizes (default: 34, 22, 24)
    --cache-size MB: Max size of the processed images cache (default: 100)
    --text-contrast MODE: auto+outline, auto, outline, box or off (default: auto+outline)
@@ -188,6 +55,9 @@ Configuration:
    - SELECTION_TIMEOUT, DROPPED_RETRY: seconds to look for a readable image per change, and before an
      unreadable image is tried again (without --preload-images)
    - AUTO_REFRESH (None = disabled), AUTO_REFRESH_DEFAULT (--auto-refresh without a value)
+   - RECONNECT_INTERVAL: seconds between attempts to open the display again (--daemon)
+   - WRITE_TIMEOUT (library/lcd/lcd_comm.py): seconds a write to the display may block before it counts
+     as a lost display
    - CACHE_DIR: processed images cache ($XDG_CACHE_HOME/tspf, default ~/.cache/tspf)
    - TIME_STYLE, DATE_STYLE, DAY_STYLE: overlay (font size, color on dark bg, color on light bg)
    - TEXT_CONTRAST, OUTLINE_WIDTH, BOX_ALPHA: overlay contrast mode, outline px, box opacity
@@ -224,6 +94,13 @@ Notes:
   screen is written to $XDG_CACHE_HOME/tspf/simu/screencap.png. Nothing is written to the current directory.
 - On exit (Ctrl+C, SIGTERM, SIGQUIT) revision A is reset, showing its startup screen, and released; the
   other revisions are cleared to black before the connection is closed.
+- If the display is not available at startup or is lost (unplugged, a serial error or a write blocked
+  longer than WRITE_TIMEOUT), the program exits with status 1, as it does on any other fatal error.
+  With --daemon it keeps running: the port is closed and opened again RECONNECT_INTERVAL after each
+  failed attempt (with --port AUTO it is detected again; a revision A attempt itself waits up to 10 s for
+  the port), the display is initialized again and the current image, date and day are redrawn; image
+  changes and rescans go on while the display is missing. Ctrl+C or SIGTERM stops the waiting at once,
+  except inside the reset of revision C, which waits on its own for up to 30 s.
 - At startup the version is logged first, then the effective configuration: every option with its
   value, defaults included, plus the cache directory and log file. --help also shows the version.
 - The first image is shown at startup; the next ones change at the next multiple of --interval
@@ -253,6 +130,7 @@ from itertools import chain, islice
 import logging
 from datetime import datetime
 from importlib.resources import files
+import serial
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageStat
 from threading import Thread, Event, Lock
 
@@ -288,6 +166,7 @@ SELECTION_TIMEOUT = 10  # Seconds to look for a readable image per change before
 DROPPED_RETRY = 600     # Seconds before an image that could not be read is tried again (without --auto-refresh)
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif"}
 BRIGHTNESS = 50    # Display brightness 0-100
+RECONNECT_INTERVAL = 3
 CACHE_DIR = APP_DIR
 LEGACY_PRELOAD_DIR = os.path.join(CACHE_DIR, "preload")  # Preloaded batches of 1.1.0-1.1.1, deleted at startup
 CACHE_SIZE_MB = 100  # Max size of CACHE_DIR, least recently used images are deleted first
@@ -1227,25 +1106,26 @@ class ImageManager:
 
         return (img,)
 
-def initialize_display():
+def initialize_display(announce=True):
     """Initialize the LCD communication"""
     global lcd_comm
+    log = log_info if announce else log_debug
 
     # Build LcdComm object based on hardware revision
     if REVISION == "A":
-        log_info("Selected Hardware Revision A (Turing Smart Screen 3.5\" & UsbPCMonitor 3.5\"/5\")")
+        log("Selected Hardware Revision A (Turing Smart Screen 3.5\" & UsbPCMonitor 3.5\"/5\")")
         lcd_comm = LcdCommRevA(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT, stop_event=stop_event)
     elif REVISION == "B":
-        log_info("Selected Hardware Revision B (XuanFang screen 3.5\" version B / flagship)")
+        log("Selected Hardware Revision B (XuanFang screen 3.5\" version B / flagship)")
         lcd_comm = LcdCommRevB(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT)
     elif REVISION == "C":
-        log_info("Selected Hardware Revision C (Turing Smart Screen 5\")")
+        log("Selected Hardware Revision C (Turing Smart Screen 5\")")
         lcd_comm = LcdCommRevC(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT)
     elif REVISION == "D":
-        log_info("Selected Hardware Revision D (Kipye Qiye Smart Display 3.5\")")
+        log("Selected Hardware Revision D (Kipye Qiye Smart Display 3.5\")")
         lcd_comm = LcdCommRevD(com_port=COM_PORT, display_width=WIDTH, display_height=HEIGHT)
     elif REVISION == "SIMU":
-        log_info("Selected Simulated LCD")
+        log("Selected Simulated LCD")
         lcd_comm = LcdSimulated(display_width=WIDTH, display_height=HEIGHT)
     else:
         log_error("Unknown revision")
@@ -1258,12 +1138,39 @@ def initialize_display():
     lcd_comm.SetBackplateLedColor(led_color=(255, 255, 255))
     lcd_comm.SetOrientation(orientation=Orientation.LANDSCAPE)
 
+def close_display():
+    global lcd_comm
+    if lcd_comm is not None:
+        try:
+            lcd_comm.closeSerial()
+        except serial.SerialException:
+            pass
+    lcd_comm = None
+
+def connect_display(daemon, reconnecting=False):
+    failures = 0
+    while True:
+        try:
+            initialize_display(announce=not reconnecting and failures == 0)
+            return
+        except serial.SerialException as e:
+            close_display()
+            if not daemon:
+                raise
+            failures += 1
+            if failures == 1 and not reconnecting:
+                log_warning(f"Display not available ({e}); trying again every {RECONNECT_INTERVAL}s")
+            else:
+                log_debug(f"Display still not available ({e})")
+        if stop_event.wait(RECONNECT_INTERVAL):
+            raise InterruptedError("stopped while waiting for the display")
+
 def release_display():
     """Main thread, on exit: revision A is reset (it restarts on its own startup screen) and its port
     released without waiting for it; the other revisions have no tested reset command, so their screen is
     filled with black (the library's Clear() paints white or does nothing depending on the revision).
     Nothing is sent if the serial port is not open (e.g. the display did not come back after the startup
-    reset), since writing to it would make the library reopen the port or exit."""
+    reset), since writing to it would only fail with a serial error."""
     port = lcd_comm.lcd_serial
     if port is not None and not port.is_open:
         log_warning("The display port is not open; leaving the screen as it is")
@@ -1396,6 +1303,9 @@ def display_slideshow_content(background, force_background_refresh=False):
             day_line.draw(now.strftime("%A"), background_frame)
 
         logger.debug("Slideshow content display completed successfully")
+
+    except serial.SerialException:
+        raise
 
     except Exception as e:
         logger.error(f"Error displaying slideshow content: {e}")
@@ -1744,6 +1654,9 @@ def parse_arguments():
                        help=f"Serial port, e.g. /dev/ttyACM0, or AUTO for auto-detection (default: {COM_PORT})")
     parser.add_argument("--brightness", type=int_range(0, 100), default=BRIGHTNESS, metavar="0-100",
                        help=f"Display brightness (default: {BRIGHTNESS})")
+    parser.add_argument("--daemon", action="store_true",
+                       help="Keep running when the display is not available or is unplugged: open it again every "
+                            f"{RECONNECT_INTERVAL}s and redraw it when it is back (default: exit with status 1)")
     parser.add_argument("--time-size", type=int_range(1), default=TIME_STYLE[0], metavar="N",
                        help=f"Time font size (default: {TIME_STYLE[0]})")
     parser.add_argument("--date-size", type=int_range(1), default=DATE_STYLE[0], metavar="N",
@@ -1830,10 +1743,11 @@ def main():
     if os.name == 'posix':
         signal.signal(signal.SIGQUIT, sighandler)
 
+    exit_code = 0
     try:
         # Initialize display
         log_info("Initializing Turing Smart Screen Image Slideshow")
-        initialize_display()
+        connect_display(args.daemon)
         overlay = build_overlay()
 
         # Create image manager with command line arguments
@@ -1871,6 +1785,20 @@ def main():
                 consume_transition()
                 display_slideshow_content(current_background, frame_count == 0)
                 frame_count += 1
+            except InterruptedError:
+                raise
+            except serial.SerialException as e:
+                if not args.daemon:
+                    raise
+                log_warning(f"Display lost ({e}); the slideshow keeps running, trying again every "
+                            f"{RECONNECT_INTERVAL}s")
+                close_display()
+                if stop_event.wait(RECONNECT_INTERVAL):
+                    break
+                connect_display(True, reconnecting=True)
+                log_info("Display connected again")
+                frame_count = 0
+                continue
             except Exception as e:
                 log_error(f"Error in main loop: {e}")
                 log_debug(f"Frame {frame_count} failed - Exception details: {type(e).__name__}: {str(e)}")
@@ -1883,7 +1811,13 @@ def main():
     except InterruptedError as e:
         log_info(f"Image slideshow stopped: {e}")
 
+    except serial.SerialException as e:
+        log_error(f"Display lost or not available ({e}); exiting (--daemon keeps running and reconnects)")
+        close_display()
+        exit_code = 1
+
     except Exception as e:
+        exit_code = 1
         log_error(f"Fatal error: {e}")
         log_debug(f"Exception details: {type(e).__name__}: {str(e)}")
         import traceback
@@ -1898,6 +1832,9 @@ def main():
                 log_info("LCD connection closed")
             except:
                 pass
+
+    if exit_code:
+        sys.exit(exit_code)
 
 if __name__ == "__main__":
     main()

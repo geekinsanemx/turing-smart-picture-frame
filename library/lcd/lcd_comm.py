@@ -34,6 +34,8 @@ from PIL import Image, ImageDraw, ImageFont
 from library.log import logger
 from library.lcd.color import Color, parse_color
 
+WRITE_TIMEOUT = 10
+
 
 class Orientation(IntEnum):
     PORTRAIT = 0
@@ -89,42 +91,31 @@ class LcdComm(ABC):
     @staticmethod
     def open_port(device: str) -> serial.Serial:
         """Open device with the display's serial settings; raises serial.SerialException if it cannot"""
-        return serial.Serial(device, 115200, timeout=1, rtscts=True)
+        return serial.Serial(device, 115200, timeout=1, write_timeout=WRITE_TIMEOUT, rtscts=True)
 
     def openSerial(self):
         if self.com_port == 'AUTO':
-            self.com_port = self.auto_detect_com_port()
-            if not self.com_port:
-                logger.error(
-                    "Cannot find COM port automatically, please run Configuration again and select COM port manually")
-                try:
-                    sys.exit(0)
-                except:
-                    os._exit(0)
-            else:
-                logger.debug(f"Auto detected COM port: {self.com_port}")
+            detected = self.auto_detect_com_port()
+            if not detected:
+                raise serial.SerialException("no display found (AUTO)")
+            self.com_port = detected
+            logger.debug(f"Auto detected COM port: {self.com_port}")
         else:
             logger.debug(f"Static COM port: {self.com_port}")
-
-        try:
-            self.lcd_serial = self.open_port(self.com_port)
-        except Exception as e:
-            logger.error(f"Cannot open COM port {self.com_port}: {e}")
-            try:
-                sys.exit(0)
-            except:
-                os._exit(0)
+        self.lcd_serial = self.open_port(self.com_port)
 
     def closeSerial(self):
         if self.lcd_serial is not None:
             self.lcd_serial.close()
 
     def serial_write(self, data: bytes):
-        assert self.lcd_serial is not None
+        if self.lcd_serial is None:
+            raise serial.SerialException("display port is not open")
         self.lcd_serial.write(data)
 
     def serial_read(self, size: int) -> bytes:
-        assert self.lcd_serial is not None
+        if self.lcd_serial is None:
+            raise serial.SerialException("display port is not open")
         return self.lcd_serial.read(size)
 
     def serial_flush_input(self):
@@ -143,40 +134,12 @@ class LcdComm(ABC):
             self.WriteLine(line)
 
     def WriteLine(self, line: bytes):
-        try:
-            self.serial_write(line)
-            if platform.system() == "Darwin":
-                # macOS needs the serial buffer to be flushed regularly to avoid bitmap corruption on the display
-                # See https://github.com/mathoudebine/turing-smart-screen-python/issues/7
-                self.lcd_serial.flush()
-        except serial.SerialTimeoutException:
-            # We timed-out trying to write to our device, slow things down.
-            logger.warning("(Write line) Too fast! Slow down!")
-        except serial.SerialException:
-            # Error writing data to device: close and reopen serial port, try to write again
-            logger.error(
-                "SerialException: Failed to send serial data to device. Closing and reopening COM port before retrying once.")
-            self.closeSerial()
-            time.sleep(1)
-            self.openSerial()
-            self.serial_write(line)
+        self.serial_write(line)
+        if platform.system() == "Darwin":
+            self.lcd_serial.flush()
 
-    def ReadData(self, readSize: int):
-        try:
-            response = self.serial_read(readSize)
-            # logger.debug("Received: [{}]".format(str(response, 'utf-8')))
-            return response
-        except serial.SerialTimeoutException:
-            # We timed-out trying to read from our device, slow things down.
-            logger.warning("(Read data) Too fast! Slow down!")
-        except serial.SerialException:
-            # Error writing data to device: close and reopen serial port, try to read again
-            logger.error(
-                "SerialException: Failed to read serial data from device. Closing and reopening COM port before retrying once.")
-            self.closeSerial()
-            time.sleep(1)
-            self.openSerial()
-            return self.serial_read(readSize)
+    def ReadData(self, readSize: int) -> bytes:
+        return self.serial_read(readSize)
 
     @staticmethod
     @abstractmethod
